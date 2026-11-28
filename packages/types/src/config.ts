@@ -33,6 +33,7 @@ export interface ResolvedDrawingsOptions {
 
 export interface ResolvedExportOptions extends Omit<ExportArgs, 'entry' | 'theme'> {
   withClicks?: boolean
+  withAnimations?: boolean
   executablePath?: string
   withToc?: boolean
 }

@@ -704,6 +704,10 @@ function exportOptions<T>(args: Argv<T>) {
       type: 'boolean',
       describe: 'export pages for every clicks',
     })
+    .option('with-animations', {
+      type: 'boolean',
+      describe: 'for pptx formats, export clicks as PowerPoint animations instead of one slide per click',
+    })
     .option('executable-path', {
       type: 'string',
       describe: 'executable to override playwright bundled browser',

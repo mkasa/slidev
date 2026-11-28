@@ -17,6 +17,8 @@ export interface PptxExportContext {
   height: number
   /** The 1-based slide numbers `--range` selected; the same defensive filter the image exporter carries. */
   pages: number[]
+  /** Merge the click steps of each slide into one animated slide. */
+  animations?: boolean
   /** Navigate and wait for the deck to settle. `exportSlides` owns this. */
   go: (no: number | string, clicks?: string) => Promise<void>
 }
@@ -85,6 +87,7 @@ export async function exportPptxEditable(
       title: title?.title,
       author: title?.frontmatter?.author,
       subject: title?.frontmatter?.info,
+      animations: ctx.animations,
     },
   )
 
@@ -96,7 +99,9 @@ export async function exportPptxEditable(
 
   return {
     output: written,
-    slideCount: slides.length,
+    slideCount: ctx.animations
+      ? new Set(slides.map(slide => slide.no)).size
+      : slides.length,
     fallbackSlides: report.fallbackSlides,
     imagesDropped: report.imagesDropped,
     isolationMissed: report.isolationMissed,

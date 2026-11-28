@@ -6,17 +6,36 @@
 
 import type { Buffer } from 'node:buffer'
 import type PptxGenJS from 'pptxgenjs'
+import type { SlideAnimation } from './animate'
 import type {
   Border,
   IrBox,
   IrImage,
+  IrNode,
   IrRaster,
   IrRun,
   IrText,
   Rgba,
   SlideIr,
 } from './ir'
+import { groupClickSteps, injectAnimations, mergeClickSteps } from './animate'
 import { INCHES_PER_PX, PT_PER_PX } from './ir'
+
+/**
+ * Hands out the name of the next shape, when the slide is animated: effects
+ * target shapes by id, and the name is how the id is found again in the
+ * written file. Undefined otherwise, which leaves the `pptxgenjs` defaults.
+ */
+type Namer = ((kind: string) => string) | undefined
+
+function named<T extends object>(options: T, name: Namer, kind: string): T {
+  return name
+    ? {
+        ...options,
+        objectName: name(kind),
+      }
+    : options
+}
 
 /**
  * Extra width beyond the measured glyph bounds: PowerPoint sets the same
@@ -92,7 +111,7 @@ function runProps(run: IrRun): Record<string, unknown> {
   return options
 }
 
-function addText(slide: PptxGenJS.Slide, node: IrText): void {
+function addText(slide: PptxGenJS.Slide, node: IrText, name?: Namer): void {
   const slack = node.lineCount === 1
     ? SLACK_SINGLE_LINE_PX
     : SLACK_MULTI_LINE_PX
@@ -110,7 +129,7 @@ function addText(slide: PptxGenJS.Slide, node: IrText): void {
       text: run.text,
       options: runProps(run),
     })),
-    {
+    named<PptxGenJS.TextPropsOptions>({
       x: inch(x),
       y: inch(node.rect.y),
       w: inch(node.rect.w + slack),
@@ -132,7 +151,7 @@ function addText(slide: PptxGenJS.Slide, node: IrText): void {
             lineSpacing: pt(node.lineHeight),
           }
         : {}),
-    },
+    }, name, 'Text'),
   )
 }
 
@@ -141,7 +160,7 @@ function addText(slide: PptxGenJS.Slide, node: IrText): void {
  * one uniform `line`, and `addShape(LINE)` centers its stroke on the geometry,
  * putting half the border outside the element box.
  */
-function addEdge(slide: PptxGenJS.Slide, shapeType: typeof PptxGenJS.ShapeType, box: IrBox, side: 0 | 1 | 2 | 3, border: Border): void {
+function addEdge(slide: PptxGenJS.Slide, shapeType: typeof PptxGenJS.ShapeType, box: IrBox, side: 0 | 1 | 2 | 3, border: Border, name?: Namer): void {
   const { x, y, w, h } = box.rect
   const t = border.width
   const rect
@@ -158,7 +177,7 @@ function addEdge(slide: PptxGenJS.Slide, shapeType: typeof PptxGenJS.ShapeType, 
   // gained a solid bar. A line can be dashed, and for a hairline the half
   // stroke that falls outside the box is well under a pixel.
   if (border.style !== 'solid') {
-    slide.addShape(shapeType.line, {
+    slide.addShape(shapeType.line, named<PptxGenJS.ShapeProps>({
       x: inch(rect.x),
       y: inch(rect.y),
       w: inch(side === 0 || side === 2
@@ -175,11 +194,11 @@ function addEdge(slide: PptxGenJS.Slide, shapeType: typeof PptxGenJS.ShapeType, 
           ? 'sysDot'
           : 'dash',
       },
-    })
+    }, name, 'Line'))
     return
   }
 
-  slide.addShape(shapeType.rect, {
+  slide.addShape(shapeType.rect, named<PptxGenJS.ShapeProps>({
     x: inch(rect.x),
     y: inch(rect.y),
     w: inch(rect.w),
@@ -188,7 +207,7 @@ function addEdge(slide: PptxGenJS.Slide, shapeType: typeof PptxGenJS.ShapeType, 
       color: hex(border.color),
       transparency: transparency(border.color),
     },
-  })
+  }, name, 'Edge'))
 }
 
 function sameBorder(a?: Border, b?: Border): boolean {
@@ -198,7 +217,7 @@ function sameBorder(a?: Border, b?: Border): boolean {
     && a.color.a === b.color.a
 }
 
-function addBox(slide: PptxGenJS.Slide, shapeType: typeof PptxGenJS.ShapeType, node: IrBox): void {
+function addBox(slide: PptxGenJS.Slide, shapeType: typeof PptxGenJS.ShapeType, node: IrBox, name?: Namer): void {
   const borders = node.borders
   const uniform
     = borders
@@ -215,17 +234,17 @@ function addBox(slide: PptxGenJS.Slide, shapeType: typeof PptxGenJS.ShapeType, n
     for (const side of [0, 1, 2, 3] as const) {
       const border = borders?.[side]
       if (border && border.width > 0)
-        addEdge(slide, shapeType, node, side, border)
+        addEdge(slide, shapeType, node, side, border, name)
     }
     return
   }
 
-  const options: Record<string, unknown> = {
+  const options: Record<string, unknown> = named({
     x: inch(node.rect.x),
     y: inch(node.rect.y),
     w: inch(node.rect.w),
     h: inch(node.rect.h),
-  }
+  }, name, 'Box')
 
   // `fill` and `line` are omitted rather than set to `{ type: 'none' }`.
   // pptxgenjs writes `<a:noFill/>` for an ABSENT fill and nothing at all for
@@ -279,19 +298,19 @@ function addBox(slide: PptxGenJS.Slide, shapeType: typeof PptxGenJS.ShapeType, n
     for (const side of [0, 1, 2, 3] as const) {
       const border = borders[side]
       if (border && border.width > 0)
-        addEdge(slide, shapeType, node, side, border)
+        addEdge(slide, shapeType, node, side, border, name)
     }
   }
 }
 
-function addPicture(slide: PptxGenJS.Slide, node: IrImage | IrRaster): void {
-  const options: Record<string, unknown> = {
+function addPicture(slide: PptxGenJS.Slide, node: IrImage | IrRaster, name?: Namer): void {
+  const options: Record<string, unknown> = named({
     data: node.data,
     x: inch(node.rect.x),
     y: inch(node.rect.y),
     w: inch(node.rect.w),
     h: inch(node.rect.h),
-  }
+  }, name, 'Picture')
   if (node.kind === 'image') {
     if (node.alt)
       options.altText = node.alt
@@ -312,6 +331,11 @@ function addPicture(slide: PptxGenJS.Slide, node: IrImage | IrRaster): void {
       }
     }
   }
+  else if (node.sourceId === -1) {
+    // A whole click step exported as one picture (see `animate.ts`). Without
+    // alt text `pptxgenjs` would describe it with its entire `data:` URI.
+    options.altText = 'Slide'
+  }
   else {
     // The reason is the most useful alt text a rasterized element can carry.
     options.altText = `Rendered as an image because of CSS ${node.reason}`
@@ -327,6 +351,11 @@ export interface BuildOptions {
   title?: string
   author?: string
   subject?: string
+  /**
+   * Write the click steps of a slide as one PowerPoint slide with "on click"
+   * animations, instead of one slide per step. See `animate.ts`.
+   */
+  animations?: boolean
 }
 
 /**
@@ -358,40 +387,71 @@ export async function buildPptx(
   if (options.subject)
     pptx.subject = options.subject
 
-  for (const ir of slides) {
-    const slide = pptx.addSlide()
+  const addNode = (slide: PptxGenJS.Slide, node: IrNode, name?: Namer) => {
+    switch (node.kind) {
+      case 'box':
+        addBox(slide, pptx.ShapeType, node, name)
+        break
+      case 'text':
+        addText(slide, node, name)
+        break
+      case 'image':
+      case 'raster':
+        addPicture(slide, node, name)
+        break
+    }
+  }
 
-    if (ir.fallbackPng) {
+  const setBackground = (slide: PptxGenJS.Slide, ir: SlideIr) => {
+    if (ir.background) {
+      slide.background = {
+        color: hex(ir.background),
+        transparency: transparency(ir.background),
+      }
+    }
+  }
+
+  const animations: SlideAnimation[] = []
+  const groups = options.animations
+    ? groupClickSteps(slides)
+    : slides.map(slide => [slide])
+
+  groups.forEach((steps, index) => {
+    const slide = pptx.addSlide()
+    const ir = steps[0]
+
+    if (steps.length > 1) {
+      // A fallback step carries no background of its own, and covers it anyway.
+      setBackground(slide, steps.find(step => !step.fallbackPng) ?? ir)
+
+      const merged = mergeClickSteps(steps)
+      let count = 0
+      const shapeNames = merged.items.map(({ node }) => {
+        const names: string[] = []
+        addNode(slide, node, (kind) => {
+          const name = `${kind} ${++count}`
+          names.push(name)
+          return name
+        })
+        return names
+      })
+      animations.push({ slideNumber: index + 1, shapeNames, clicks: merged.clicks })
+    }
+    else if (ir.fallbackPng) {
       // Exactly what `--format pptx` produces, for this slide only: a theme
       // the walker cannot handle degrades to today's behavior.
       slide.background = { data: ir.fallbackPng }
     }
     else {
-      if (ir.background) {
-        slide.background = {
-          color: hex(ir.background),
-          transparency: transparency(ir.background),
-        }
-      }
-      for (const node of ir.nodes) {
-        switch (node.kind) {
-          case 'box':
-            addBox(slide, pptx.ShapeType, node)
-            break
-          case 'text':
-            addText(slide, node)
-            break
-          case 'image':
-          case 'raster':
-            addPicture(slide, node)
-            break
-        }
-      }
+      setBackground(slide, ir)
+      for (const node of ir.nodes)
+        addNode(slide, node)
     }
 
     if (ir.note)
       slide.addNotes(ir.note)
-  }
+  })
 
-  return await pptx.write({ outputType: 'nodebuffer' }) as Buffer
+  const buffer = await pptx.write({ outputType: 'nodebuffer' }) as Buffer
+  return await injectAnimations(buffer, animations)
 }

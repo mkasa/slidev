@@ -70,6 +70,7 @@ Options:
 | `--range` | - | Slide range (e.g., 1,4-7) |
 | `--dark` | false | Export dark mode |
 | `--with-clicks` | false (true for PPTX) | Include click steps |
+| `--with-animations` | false | PPTX only: clicks as PowerPoint animations on one slide |
 | `--with-toc` | false | PDF table of contents |
 | `--wait` | 0 | Wait ms before export |
 | `--wait-until` | networkidle | Wait condition |

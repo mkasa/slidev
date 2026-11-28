@@ -31,6 +31,12 @@ export interface ExportOptions {
   width?: number
   height?: number
   withClicks?: boolean
+  /**
+   * For the pptx formats: write the click steps of a slide as one PowerPoint
+   * slide with "on click" animations, rather than as one slide per step.
+   * @default false
+   */
+  withAnimations?: boolean
   executablePath?: string
   withToc?: boolean
   /**
@@ -199,6 +205,7 @@ export async function exportSlides({
   width = 1920,
   height = 1080,
   withClicks = false,
+  withAnimations = false,
   executablePath = undefined,
   withToc = false,
   perSlide = false,
@@ -562,6 +569,33 @@ export async function exportSlides({
     if (titleSlide?.frontmatter?.info)
       pptx.subject = titleSlide?.frontmatter?.info
 
+    // With animations, the steps of a slide are stacked on one PowerPoint slide
+    // and revealed on click. The editable exporter's builder does that for a
+    // step that is a single picture, which is all a step is here.
+    if (withAnimations) {
+      const { buildPptx } = await import('./pptx/build')
+      const buffer = await buildPptx(PptxGenJS, pngs.map(({ slideIndex, buffer }, clickIndex) => ({
+        no: slideIndex + 1,
+        clickIndex,
+        containerId: '',
+        size: { w: width, h: height },
+        nodes: [],
+        fallbackPng: `data:image/png;base64,${buffer.toString('base64')}`,
+        note: slides[slideIndex].note,
+      })), {
+        width,
+        height,
+        title: titleSlide?.title,
+        author: titleSlide?.frontmatter?.author,
+        subject: titleSlide?.frontmatter?.info,
+        animations: true,
+      })
+      if (!output.endsWith('.pptx'))
+        output = `${output}.pptx`
+      await fs.writeFile(output, buffer)
+      return
+    }
+
     pngs.forEach(({ slideIndex, buffer }) => {
       const slide = pptx.addSlide()
       slide.background = {
@@ -598,6 +632,7 @@ export async function exportSlides({
       height,
       pages,
       go,
+      animations: withAnimations,
     }, output)
     // So the "exported to ..." line names the file that was actually written.
     output = result.output
@@ -648,6 +683,7 @@ export function getExportOptions(args: ExportArgs, options: ResolvedSlidevOption
     ...clearUndefined({
       waitUntil: args['wait-until'],
       withClicks: args['with-clicks'],
+      withAnimations: args['with-animations'],
       executablePath: args['executable-path'],
       withToc: args['with-toc'],
       perSlide: args['per-slide'],
@@ -664,6 +700,7 @@ export function getExportOptions(args: ExportArgs, options: ResolvedSlidevOption
     range,
     dark,
     withClicks,
+    withAnimations,
     executablePath,
     withToc,
     perSlide,
@@ -692,6 +729,7 @@ export function getExportOptions(args: ExportArgs, options: ResolvedSlidevOption
     // Both pptx formats default to one slide per click step. Testing the
     // exact string here silently collapsed click steps for the editable one.
     withClicks: withClicks ?? !!format?.startsWith('pptx'),
+    withAnimations: withAnimations || false,
     executablePath,
     withToc: withToc || false,
     perSlide: perSlide || false,

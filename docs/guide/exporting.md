@@ -94,6 +94,25 @@ Worth knowing before you send the file on:
 
 Like `--format pptx`, this exports one slide per click step unless you pass `--with-clicks false`. `--per-slide` is not supported with it.
 
+### PPTX with Animations {#pptx-animations}
+
+By default both PPTX formats write one PowerPoint slide per click step. Pass `--with-animations` to keep one PowerPoint slide per Slidev slide instead, with the clicks as PowerPoint "on click" animations:
+
+```bash
+$ slidev export --format pptx-editable --with-animations
+$ slidev export --format pptx --with-animations
+```
+
+The click steps of a slide are compared with each other. Whatever is the same in every step is drawn once. Whatever shows up or goes away at a step gets a Fade entrance or exit effect on that click, and something that changes in place (a highlighted code line, a moved box) is replaced by its next state. The effects are ordinary PowerPoint animations, so they can be retimed or changed in the Animation Pane.
+
+With `--format pptx-editable`, the animated objects are the individual text boxes, shapes and pictures. With `--format pptx`, every click step is a picture of the whole slide, so the steps are stacked and each click fades in the next one.
+
+Good to know:
+
+- The effect is always a fade. Motion from `v-click` modifiers, `v-motion`, Magic Move and slide transitions is not carried over; each click shows the end state of its step.
+- A click that changes nothing visible is left out, so a slide can have fewer clicks in PowerPoint than in Slidev.
+- This needs `--with-clicks`, which the PPTX formats enable by default. It is only available via the CLI.
+
 ### PNGs and Markdown
 
 When passing in the `--format png` option, Slidev will export PNG images for each slide instead of a PDF:
