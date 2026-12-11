@@ -3,7 +3,7 @@ import { basename, relative, resolve } from 'node:path'
 import { objectMap, slash } from '@antfu/utils'
 import fg from 'fast-glob'
 import { describe, expect, it } from 'vitest'
-import { extractImagesUsage } from '../packages/parser/src/core'
+import { extractImagesUsage, parseSync } from '../packages/parser/src/core'
 import { getDefaultConfig, load, parse, prettify, resolveConfig, stringify } from '../packages/parser/src/fs'
 
 function configDiff(v: SlidevConfig) {
@@ -19,6 +19,17 @@ function configDiff(v: SlidevConfig) {
 function replaceCRLF(s: string) {
   return s.replace(/\r\n/g, '\n')
 }
+
+describe('advance debounce config', () => {
+  it('is disabled by default and resolves deck and nested config values', () => {
+    expect(getDefaultConfig().advanceDebounce).toBe(0)
+    expect(resolveConfig({}).advanceDebounce).toBe(0)
+    expect(resolveConfig({ advanceDebounce: 100 }).advanceDebounce).toBe(100)
+    expect(resolveConfig({
+      config: { advanceDebounce: 250 },
+    }).advanceDebounce).toBe(250)
+  })
+})
 
 describe('md parser', () => {
   const userRoot = resolve(__dirname, 'fixtures/markdown')
@@ -138,6 +149,25 @@ f
     expect(data.slides[1].title).toBe(undefined)
   })
 
+  it('ignores slide separators inside tilde code blocks', async () => {
+    const markdown = '# A\n\n~~~md\n---\ntitle: x\n---\n~~~\n\n---\n\n# B\n'
+
+    const data = await parse(markdown, 'file.md')
+    expect(data.slides.map(i => i.content.trim())).toEqual(['# A\n\n~~~md\n---\ntitle: x\n---\n~~~', '# B'])
+    expect(data.slides[0].frontmatter).toEqual({})
+    expect(parseSync(markdown, 'file.md').slides.map(i => i.content.trim())).toEqual(['# A\n\n~~~md\n---\ntitle: x\n---\n~~~', '# B'])
+  })
+
+  it('does not treat indented tildes as a code fence', async () => {
+    for (const indent of ['    ', '\t']) {
+      const markdown = `# A\n\n${indent}~~~\n\n---\n\n# B\n\n${indent}~~~\n`
+      const expected = [`# A\n\n${indent}~~~`, `# B\n\n${indent}~~~`]
+
+      expect((await parse(markdown, 'file.md')).slides.map(i => i.content.trim())).toEqual(expected)
+      expect(parseSync(markdown, 'file.md').slides.map(i => i.content.trim())).toEqual(expected)
+    }
+  })
+
   it('ignores a leading UTF-8 BOM', async () => {
     const markdown = '﻿---\ntheme: seriph\ntitle: Hello\n---\n\n# Slide 1\n\n---\n\n# Slide 2\n'
 
@@ -147,7 +177,10 @@ f
 
     const userRoot = resolve(__dirname, 'fixtures/markdown')
     const filepath = slash(resolve(userRoot, 'bom.md'))
-    const loaded = await load({ userRoot, roots: [userRoot] }, filepath, { [filepath]: markdown })
+    const loaded = await load({
+      userRoot,
+      roots: [userRoot],
+    }, filepath, { [filepath]: markdown })
     expect(loaded.headmatter).toEqual({ theme: 'seriph', title: 'Hello' })
   })
 
@@ -170,6 +203,57 @@ src: ./pages/three.md
     expect(data.slides).toHaveLength(2)
     expect(data.slides.map(slide => slide.frontmatter.src))
       .toEqual(['./pages/one.md', './pages/three.md'])
+  })
+
+  describe('missing blank line after `---`', () => {
+    const cases = {
+      'a multi-line comment': '<!--\nnote\n-->',
+      'a comment containing a colon': '<!-- note: something -->',
+      'plain text': 'hello',
+      'a list': '- a\n- b',
+    }
+
+    for (const [name, body] of Object.entries(cases)) {
+      it(`records an error for ${name}`, async () => {
+        const data = await parse(`# Slide 1\n\n---\n${body}\n\n---\n\n# Slide 3\n`, 'slides.md')
+
+        expect(data.slides).toHaveLength(2)
+        expect(data.slides[1].frontmatter).toEqual({})
+        expect(data.errors).toEqual([
+          {
+            row: 2,
+            message: expect.stringContaining('blank line'),
+          },
+        ])
+      })
+    }
+
+    it('does not record an error when the blank line exists', async () => {
+      const data = await parse(`# Slide 1\n\n---\n\n<!--\nnote\n-->\n\n---\n\n# Slide 3\n`, 'slides.md')
+
+      expect(data.slides[1].note).toBe('note')
+      expect(data.errors).toBeUndefined()
+    })
+
+    it('does not record an error for a valid or comment-only frontmatter', async () => {
+      const data = await parse(`# Slide 1\n\n---\nlayout: center\n---\n\n# Slide 2\n\n---\n# layout: center\n---\n\n# Slide 3\n`, 'slides.md')
+
+      expect(data.slides[1].frontmatter).toEqual({ layout: 'center' })
+      expect(data.slides[2].frontmatter).toEqual({})
+      expect(data.errors).toBeUndefined()
+    })
+  })
+
+  it('ignores an HTML comment inside frontmatter and records an error', async () => {
+    const data = await parse(`# Slide 1\n\n---\nlayout: center\n<!-- note -->\n---\n\n# Slide 2\n`, 'slides.md')
+
+    expect(data.slides[1].frontmatter).toEqual({ layout: 'center' })
+    expect(data.errors).toEqual([
+      {
+        row: 2,
+        message: expect.stringContaining('HTML comments are not supported in frontmatter'),
+      },
+    ])
   })
 
   it('detects slide separator even when comment opens on the same line', async () => {
